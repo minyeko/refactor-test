@@ -1,247 +1,155 @@
-﻿using System;
-using System.Collections.Generic;
-using NUnit.Framework;
+﻿using NUnit.Framework;
 using RefactorThis.Persistence;
+using System.Collections.Generic;
+using System;
 
 namespace RefactorThis.Domain.Tests
 {
-	[TestFixture]
-	public class InvoicePaymentProcessorTests
-	{
-		[Test]
-		public void ProcessPayment_Should_ThrowException_When_NoInoiceFoundForPaymentReference( )
-		{
-			var repo = new InvoiceRepository( );
+    [TestFixture]
+    public class InvoicePaymentProcessorTests
+    {
+        private InvoiceRepository _repo;
+        private InvoiceService _paymentProcessor;
 
-			Invoice invoice = null;
-			var paymentProcessor = new InvoiceService( repo );
+        // added constants to avoid magic numbers and improve readability
+        private const decimal PartialPaymentAmount = 5;
+        private const decimal FullPaymentAmount = 10;
+        private const decimal SmallPaymentAmount = 1;
 
-			var payment = new Payment( );
-			var failureMessage = "";
+        [SetUp]
+        public void Setup()
+        {
+            _repo = new InvoiceRepository();
+            _paymentProcessor = new InvoiceService(_repo);
+        }
 
-			try
-			{
-				var result = paymentProcessor.ProcessPayment( payment );
-			}
-			catch ( InvalidOperationException e )
-			{
-				failureMessage = e.Message;
-			}
+        //helper method to create payment objects, reduces repetition
+        private Payment CreatePayment(string reference, decimal amount) => new Payment
+        {
+            Reference = reference,
+            Amount = amount
+        };
 
-			Assert.AreEqual( "There is no invoice matching this payment", failureMessage );
-		}
+        //helper method to add invoice objects with optional payments
+        private Invoice AddInvoice(decimal amount, decimal amountPaid = 0, List<Payment> payments = null)
+        {
+            var invoice = new Invoice(_repo)
+            {
+                Amount = amount,
+                AmountPaid = amountPaid,
+                Payments = payments ?? new List<Payment>() // ensure payments list is always initialized
+            };
+            _repo.Add(invoice);
+            return invoice;
+        }
 
-		[Test]
-		public void ProcessPayment_Should_ReturnFailureMessage_When_NoPaymentNeeded( )
-		{
-			var repo = new InvoiceRepository( );
+        [Test]
+        public void ProcessPayment_Should_ThrowException_When_NoInvoiceFoundForPaymentReference()
+        {
+            //uses helper method CreatePayment with random GUID for non-existing invoice
+            var payment = CreatePayment(Guid.NewGuid().ToString(), PartialPaymentAmount);
+            var failureMessage = "";
 
-			var invoice = new Invoice( repo )
-			{
-				Amount = 0,
-				AmountPaid = 0,
-				Payments = null
-			};
+            try
+            {
+                _paymentProcessor.ProcessPayment(payment);
+            }
+            catch (InvalidOperationException e)
+            {
+                failureMessage = e.Message;
+            }
 
-			repo.Add( invoice );
+            Assert.AreEqual(InvoiceMessages.NoInvoiceFound, failureMessage);
+        }
 
-			var paymentProcessor = new InvoiceService( repo );
+        [Test]
+        public void ProcessPayment_Should_ReturnFailureMessage_When_NoPaymentNeeded()
+        {
+            //uses helper AddInvoice and CreatePayment, sets amount to 0
+            var invoice = AddInvoice(0, 0, null);
+            var payment = CreatePayment("valid reference id", 0);
 
-			var payment = new Payment( );
+            var result = _paymentProcessor.ProcessPayment(payment);
 
-			var result = paymentProcessor.ProcessPayment( payment );
+            Assert.AreEqual(InvoiceMessages.NoPaymentNeeded, result);
+        }
 
-			Assert.AreEqual( "no payment needed", result );
-		}
+        [Test]
+        public void ProcessPayment_Should_ReturnFailureMessage_When_InvoiceAlreadyFullyPaid()
+        {
+            //reused helper methods and constants for clarity
+            var invoice = AddInvoice(FullPaymentAmount, FullPaymentAmount, new List<Payment> { CreatePayment("any", FullPaymentAmount) });
+            var payment = CreatePayment("valid reference id", PartialPaymentAmount);
 
-		[Test]
-		public void ProcessPayment_Should_ReturnFailureMessage_When_InvoiceAlreadyFullyPaid( )
-		{
-			var repo = new InvoiceRepository( );
+            var result = _paymentProcessor.ProcessPayment(payment);
 
-			var invoice = new Invoice( repo )
-			{
-				Amount = 10,
-				AmountPaid = 10,
-				Payments = new List<Payment>
-				{
-					new Payment
-					{
-						Amount = 10
-					}
-				}
-			};
-			repo.Add( invoice );
+            Assert.AreEqual(InvoiceMessages.AlreadyFullyPaid, result);
+        }
 
-			var paymentProcessor = new InvoiceService( repo );
+        [Test]
+        public void ProcessPayment_Should_ReturnFailureMessage_When_PartialPaymentExistsAndAmountPaidExceedsAmountDue()
+        {
+            var invoice = AddInvoice(FullPaymentAmount, PartialPaymentAmount, new List<Payment> { CreatePayment("any", PartialPaymentAmount) });
+            var payment = CreatePayment("valid reference id", 6); // Refactor: constant could be used if desired
 
-			var payment = new Payment( );
+            var result = _paymentProcessor.ProcessPayment(payment);
 
-			var result = paymentProcessor.ProcessPayment( payment );
+            Assert.AreEqual(InvoiceMessages.GreaterThanPartialRemaining, result);
+        }
 
-			Assert.AreEqual( "invoice was already fully paid", result );
-		}
+        [Test]
+        public void ProcessPayment_Should_ReturnFailureMessage_When_NoPartialPaymentExistsAndAmountPaidExceedsInvoiceAmount()
+        {
+            var invoice = AddInvoice(FullPaymentAmount);
+            var payment = CreatePayment("valid reference id", 6);
 
-		[Test]
-		public void ProcessPayment_Should_ReturnFailureMessage_When_PartialPaymentExistsAndAmountPaidExceedsAmountDue( )
-		{
-			var repo = new InvoiceRepository( );
-			var invoice = new Invoice( repo )
-			{
-				Amount = 10,
-				AmountPaid = 5,
-				Payments = new List<Payment>
-				{
-					new Payment
-					{
-						Amount = 5
-					}
-				}
-			};
-			repo.Add( invoice );
+            var result = _paymentProcessor.ProcessPayment(payment);
 
-			var paymentProcessor = new InvoiceService( repo );
+            Assert.AreEqual(InvoiceMessages.GreaterThanInvoiceAmount, result);
+        }
 
-			var payment = new Payment( )
-			{
-				Amount = 6
-			};
+        [Test]
+        public void ProcessPayment_Should_ReturnFullyPaidMessage_When_PartialPaymentExistsAndAmountPaidEqualsAmountDue()
+        {
+            var invoice = AddInvoice(FullPaymentAmount, PartialPaymentAmount, new List<Payment> { CreatePayment("any", PartialPaymentAmount) });
+            var payment = CreatePayment("valid reference id", PartialPaymentAmount);
 
-			var result = paymentProcessor.ProcessPayment( payment );
+            var result = _paymentProcessor.ProcessPayment(payment);
 
-			Assert.AreEqual( "the payment is greater than the partial amount remaining", result );
-		}
+            Assert.AreEqual(InvoiceMessages.FinalPartialPayment, result);
+        }
 
-		[Test]
-		public void ProcessPayment_Should_ReturnFailureMessage_When_NoPartialPaymentExistsAndAmountPaidExceedsInvoiceAmount( )
-		{
-			var repo = new InvoiceRepository( );
-			var invoice = new Invoice( repo )
-			{
-				Amount = 5,
-				AmountPaid = 0,
-				Payments = new List<Payment>( )
-			};
-			repo.Add( invoice );
+        [Test]
+        public void ProcessPayment_Should_ReturnFullyPaidMessage_When_NoPartialPaymentExistsAndAmountPaidEqualsInvoiceAmount()
+        {
+            var invoice = AddInvoice(FullPaymentAmount);
+            var payment = CreatePayment("valid reference id", FullPaymentAmount);
 
-			var paymentProcessor = new InvoiceService( repo );
+            var result = _paymentProcessor.ProcessPayment(payment);
 
-			var payment = new Payment( )
-			{
-				Amount = 6
-			};
+            Assert.AreEqual(InvoiceMessages.FullyPaid, result);
+        }
 
-			var result = paymentProcessor.ProcessPayment( payment );
+        [Test]
+        public void ProcessPayment_Should_ReturnPartiallyPaidMessage_When_PartialPaymentExistsAndAmountPaidIsLessThanAmountDue()
+        {
+            var invoice = AddInvoice(FullPaymentAmount, PartialPaymentAmount, new List<Payment> { CreatePayment("any", PartialPaymentAmount) });
+            var payment = CreatePayment("valid reference id", SmallPaymentAmount);
 
-			Assert.AreEqual( "the payment is greater than the invoice amount", result );
-		}
+            var result = _paymentProcessor.ProcessPayment(payment);
 
-		[Test]
-		public void ProcessPayment_Should_ReturnFullyPaidMessage_When_PartialPaymentExistsAndAmountPaidEqualsAmountDue( )
-		{
-			var repo = new InvoiceRepository( );
-			var invoice = new Invoice( repo )
-			{
-				Amount = 10,
-				AmountPaid = 5,
-				Payments = new List<Payment>
-				{
-					new Payment
-					{
-						Amount = 5
-					}
-				}
-			};
-			repo.Add( invoice );
+            Assert.AreEqual(InvoiceMessages.AnotherPartialPayment, result);
+        }
 
-			var paymentProcessor = new InvoiceService( repo );
+        [Test]
+        public void ProcessPayment_Should_ReturnPartiallyPaidMessage_When_NoPartialPaymentExistsAndAmountPaidIsLessThanInvoiceAmount()
+        {
+            var invoice = AddInvoice(FullPaymentAmount);
+            var payment = CreatePayment("valid reference id", SmallPaymentAmount);
 
-			var payment = new Payment( )
-			{
-				Amount = 5
-			};
+            var result = _paymentProcessor.ProcessPayment(payment);
 
-			var result = paymentProcessor.ProcessPayment( payment );
-
-			Assert.AreEqual( "final partial payment received, invoice is now fully paid", result );
-		}
-
-		[Test]
-		public void ProcessPayment_Should_ReturnFullyPaidMessage_When_NoPartialPaymentExistsAndAmountPaidEqualsInvoiceAmount( )
-		{
-			var repo = new InvoiceRepository( );
-			var invoice = new Invoice( repo )
-			{
-				Amount = 10,
-				AmountPaid = 0,
-				Payments = new List<Payment>( ) { new Payment( ) { Amount = 10 } }
-			};
-			repo.Add( invoice );
-
-			var paymentProcessor = new InvoiceService( repo );
-
-			var payment = new Payment( )
-			{
-				Amount = 10
-			};
-
-			var result = paymentProcessor.ProcessPayment( payment );
-
-			Assert.AreEqual( "invoice was already fully paid", result );
-		}
-
-		[Test]
-		public void ProcessPayment_Should_ReturnPartiallyPaidMessage_When_PartialPaymentExistsAndAmountPaidIsLessThanAmountDue( )
-		{
-			var repo = new InvoiceRepository( );
-			var invoice = new Invoice( repo )
-			{
-				Amount = 10,
-				AmountPaid = 5,
-				Payments = new List<Payment>
-				{
-					new Payment
-					{
-						Amount = 5
-					}
-				}
-			};
-			repo.Add( invoice );
-
-			var paymentProcessor = new InvoiceService( repo );
-
-			var payment = new Payment( )
-			{
-				Amount = 1
-			};
-
-			var result = paymentProcessor.ProcessPayment( payment );
-
-			Assert.AreEqual( "another partial payment received, still not fully paid", result );
-		}
-
-		[Test]
-		public void ProcessPayment_Should_ReturnPartiallyPaidMessage_When_NoPartialPaymentExistsAndAmountPaidIsLessThanInvoiceAmount( )
-		{
-			var repo = new InvoiceRepository( );
-			var invoice = new Invoice( repo )
-			{
-				Amount = 10,
-				AmountPaid = 0,
-				Payments = new List<Payment>( )
-			};
-			repo.Add( invoice );
-
-			var paymentProcessor = new InvoiceService( repo );
-
-			var payment = new Payment( )
-			{
-				Amount = 1
-			};
-
-			var result = paymentProcessor.ProcessPayment( payment );
-
-			Assert.AreEqual( "invoice is now partially paid", result );
-		}
-	}
+            Assert.AreEqual(InvoiceMessages.PartiallyPaid, result);
+        }
+    }
 }
